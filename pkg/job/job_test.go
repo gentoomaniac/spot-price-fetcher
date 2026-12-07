@@ -20,10 +20,12 @@ func (f fakeSource) FetchDay(_ context.Context, _ string, day time.Time) ([]pric
 }
 
 type fakeStore struct {
-	upserts   []string
-	latestEnd *time.Time
-	latestErr error
-	upsertErr error
+	upserts    []string
+	latestEnd  *time.Time
+	latestErr  error
+	upsertErr  error
+	refreshErr error
+	refreshed  []string
 }
 
 func (s *fakeStore) Upsert(_ context.Context, _ string, ps []prices.Price) (int, error) {
@@ -37,13 +39,18 @@ func (s *fakeStore) Upsert(_ context.Context, _ string, ps []prices.Price) (int,
 func (s *fakeStore) Latest(context.Context, string) (*time.Time, *time.Time, error) {
 	return s.latestEnd, s.latestEnd, s.latestErr
 }
+
+func (s *fakeStore) Refresh(_ context.Context, function string) error {
+	s.refreshed = append(s.refreshed, function)
+	return s.refreshErr
+}
 func (s *fakeStore) Close(context.Context) error { return nil }
 
 func run(t *testing.T, src fakeSource, st *fakeStore) Result {
 	t.Helper()
 	loc, _ := time.LoadLocation(window.Zone)
 	return Run(context.Background(), Config{
-		Area: "SE3", BackfillDays: 1, Loc: loc, Source: src,
+		Area: "SE3", BackfillDays: 1, Loc: loc, Source: src, RefreshFunction: "refresh_it",
 		Now:  time.Date(2026, 12, 7, 13, 0, 0, 0, loc),
 		Open: func(context.Context) (Store, error) { return st, nil },
 	})
@@ -93,5 +100,45 @@ func TestRunDBErrors(t *testing.T) {
 	})
 	if res.Success() || res.LatestEnd != nil {
 		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestRunRefreshesAfterStoring(t *testing.T) {
+	st := &fakeStore{}
+	if res := run(t, fakeSource{}, st); !res.Success() {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(st.refreshed) != 1 || st.refreshed[0] != "refresh_it" {
+		t.Errorf("refreshed = %v", st.refreshed)
+	}
+}
+
+func TestRunRefreshFailureFailsRun(t *testing.T) {
+	st := &fakeStore{refreshErr: errors.New("permission denied")}
+	res := run(t, fakeSource{}, st)
+	if res.Success() || !errors.Is(res.Err, st.refreshErr) {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.IntervalsWritten == 0 {
+		t.Errorf("stored prices must stay reported, got %d", res.IntervalsWritten)
+	}
+}
+
+func TestRunSkipsRefreshOnFailureOrWhenDisabled(t *testing.T) {
+	st := &fakeStore{}
+	run(t, fakeSource{"2026-12-08": errors.New("HTTP 500")}, st)
+	if len(st.refreshed) != 0 {
+		t.Errorf("refreshed after a failed run: %v", st.refreshed)
+	}
+
+	loc, _ := time.LoadLocation(window.Zone)
+	st = &fakeStore{}
+	Run(context.Background(), Config{
+		Area: "SE3", BackfillDays: 1, Loc: loc, Source: fakeSource{},
+		Now:  time.Date(2026, 12, 7, 13, 0, 0, 0, loc),
+		Open: func(context.Context) (Store, error) { return st, nil },
+	})
+	if len(st.refreshed) != 0 {
+		t.Errorf("refreshed although disabled: %v", st.refreshed)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 const upsertSQL = `
 INSERT INTO spot_price (area, ts_start, ts_end, ore_per_kwh) VALUES ($1, $2, $3, $4)
 ON CONFLICT (area, ts_start) DO UPDATE SET ts_end = excluded.ts_end, ore_per_kwh = excluded.ore_per_kwh`
+
+// plainIdentifier is what a refresh function name may look like; anything else is refused instead of quoted.
+var plainIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Store struct {
 	conn *pgx.Conn
@@ -87,4 +91,15 @@ func (s *Store) Latest(ctx context.Context, area string) (start, end *time.Time,
 		return nil, nil, fmt.Errorf("reading latest stored price: %w", err)
 	}
 	return start, end, nil
+}
+
+// Refresh calls the argument-less SQL function, e.g. one that refreshes materialized views.
+func (s *Store) Refresh(ctx context.Context, function string) error {
+	if !plainIdentifier.MatchString(function) {
+		return fmt.Errorf("refresh function %q is not a plain SQL identifier", function)
+	}
+	if _, err := s.conn.Exec(ctx, "SELECT "+pgx.Identifier{function}.Sanitize()+"()"); err != nil {
+		return fmt.Errorf("calling %s(): %w", function, err)
+	}
+	return nil
 }

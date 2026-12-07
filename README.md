@@ -53,7 +53,16 @@ Not shipped here; the units are set up through Puppet. A timer needs:
 * Times: production runs at 11:00 and 16:00 Europe/Stockholm. Tomorrow's prices appear around
   13:00 CET, so the 11:00 run only refreshes recent days and the 16:00 run gets tomorrow.
   `Persistent=true`, e.g. `OnCalendar=*-*-* 11,16:00:00 Europe/Stockholm`.
-* Database privileges: `SELECT, INSERT, UPDATE` on `spot_price`.
+* Database privileges: `SELECT, INSERT, UPDATE` on `spot_price`, and the right to call the refresh function:
+
+  ```sql
+  GRANT EXECUTE ON FUNCTION electricity_refresh() TO spot_price_fetcher;
+  ```
+* Refresh: after the prices are stored without errors, the run calls `SELECT electricity_refresh()`
+  (even if no row changed, so the timer also refreshes the materialized views periodically).
+  `--refresh-function` / `SPOT_PRICE_FETCHER_REFRESH_FUNCTION` names another function (a plain SQL
+  identifier, no arguments); an empty value disables the call. If it fails, the run fails like any
+  other error (exit 1, `success` 0), but the stored prices stay committed.
 
 ## Metrics
 

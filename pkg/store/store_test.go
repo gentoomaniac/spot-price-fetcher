@@ -65,3 +65,39 @@ func TestConnectPasswordFileMissing(t *testing.T) {
 		t.Error("expected error")
 	}
 }
+
+func TestRefresh(t *testing.T) {
+	dsn := os.Getenv("SPOT_PRICE_FETCHER_TEST_DSN")
+	if dsn == "" {
+		t.Skip("SPOT_PRICE_FETCHER_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	s, err := Connect(ctx, dsn, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(ctx)
+
+	_, err = s.conn.Exec(ctx, `
+		CREATE FUNCTION test_refresh_ok() RETURNS void LANGUAGE sql AS 'SELECT';
+		CREATE FUNCTION test_refresh_fails() RETURNS void LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''boom''; END'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.conn.Exec(ctx, `DROP FUNCTION test_refresh_ok(); DROP FUNCTION test_refresh_fails()`)
+
+	if err := s.Refresh(ctx, "test_refresh_ok"); err != nil {
+		t.Errorf("stub refresh: %v", err)
+	}
+	if err := s.Refresh(ctx, "test_refresh_fails"); err == nil {
+		t.Error("a failing function must return an error")
+	}
+	if err := s.Refresh(ctx, "test_refresh_missing"); err == nil {
+		t.Error("a missing function must return an error")
+	}
+	for _, bad := range []string{"", "a; DROP TABLE spot_price", "a.b", `"a"`} {
+		if err := s.Refresh(ctx, bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}

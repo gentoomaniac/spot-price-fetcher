@@ -19,6 +19,7 @@ type Source interface {
 type Store interface {
 	Upsert(ctx context.Context, area string, ps []prices.Price) (int, error)
 	Latest(ctx context.Context, area string) (start, end *time.Time, err error)
+	Refresh(ctx context.Context, function string) error
 	Close(ctx context.Context) error
 }
 
@@ -28,8 +29,10 @@ type Config struct {
 	From, To     *window.Day
 	Now          time.Time
 	Loc          *time.Location
-	Source       Source
-	Open         func(ctx context.Context) (Store, error)
+	// RefreshFunction is the SQL function to call after the prices are stored; empty skips the call.
+	RefreshFunction string
+	Source          Source
+	Open            func(ctx context.Context) (Store, error)
 }
 
 type Result struct {
@@ -53,6 +56,13 @@ func Run(ctx context.Context, c Config) Result {
 
 	var errs []error
 	res.IntervalsWritten, errs = fetchAll(ctx, c, store)
+
+	// The prices are committed by now; a failing refresh fails the run but does not undo them.
+	if len(errs) == 0 && c.RefreshFunction != "" {
+		if err := store.Refresh(ctx, c.RefreshFunction); err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	// read after the writes, and even after failures, so the metric reflects what is stored
 	if _, end, err := store.Latest(ctx, c.Area); err != nil {
