@@ -1,0 +1,67 @@
+package store
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/gentoomaniac/spot-price-fetcher/pkg/prices"
+)
+
+func TestStore(t *testing.T) {
+	dsn := os.Getenv("SPOT_PRICE_FETCHER_TEST_DSN")
+	if dsn == "" {
+		t.Skip("SPOT_PRICE_FETCHER_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	s, err := Connect(ctx, dsn, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(ctx)
+
+	const area = "ZZ_TEST"
+	cleanup := func() { _, _ = s.conn.Exec(ctx, `DELETE FROM spot_price WHERE area = $1`, area) }
+	cleanup()
+	defer cleanup()
+
+	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	ps := []prices.Price{
+		{Start: t0, End: t0.Add(15 * time.Minute), OrePerKWh: 10.5},
+		{Start: t0.Add(15 * time.Minute), End: t0.Add(30 * time.Minute), OrePerKWh: 11.25},
+	}
+	if _, start, err := s.Latest(ctx, area); err != nil || start != nil {
+		t.Fatalf("empty latest: %v, %v", start, err)
+	}
+	if n, err := s.Upsert(ctx, area, ps); err != nil || n != 2 {
+		t.Fatalf("insert: n=%d err=%v", n, err)
+	}
+
+	ps[1].OrePerKWh = 99
+	if n, err := s.Upsert(ctx, area, ps); err != nil || n != 2 {
+		t.Fatalf("update: n=%d err=%v", n, err)
+	}
+	var count int
+	var ore float64
+	if err := s.conn.QueryRow(ctx, `SELECT count(*), max(ore_per_kwh) FROM spot_price WHERE area = $1`, area).Scan(&count, &ore); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 || ore != 99 {
+		t.Errorf("count=%d max=%v, want 2 and 99", count, ore)
+	}
+
+	start, end, err := s.Latest(ctx, area)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !start.Equal(t0.Add(15*time.Minute)) || !end.Equal(t0.Add(30*time.Minute)) {
+		t.Errorf("latest = %v / %v", start, end)
+	}
+}
+
+func TestConnectPasswordFileMissing(t *testing.T) {
+	if _, err := Connect(context.Background(), "postgresql://u@127.0.0.1:1/db", "", "/nonexistent"); err == nil {
+		t.Error("expected error")
+	}
+}
