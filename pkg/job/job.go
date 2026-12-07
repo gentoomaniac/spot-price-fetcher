@@ -57,8 +57,9 @@ func Run(ctx context.Context, c Config) Result {
 	var errs []error
 	res.IntervalsWritten, errs = fetchAll(ctx, c, store)
 
-	// The prices are committed by now; a failing refresh fails the run but does not undo them.
-	if len(errs) == 0 && c.RefreshFunction != "" {
+	// Committed days stay committed when another day failed, so refresh for them too;
+	// a failing refresh fails the run but does not undo them.
+	if res.IntervalsWritten > 0 && c.RefreshFunction != "" {
 		if err := store.Refresh(ctx, c.RefreshFunction); err != nil {
 			errs = append(errs, err)
 		}

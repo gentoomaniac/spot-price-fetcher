@@ -124,11 +124,22 @@ func TestRunRefreshFailureFailsRun(t *testing.T) {
 	}
 }
 
-func TestRunSkipsRefreshOnFailureOrWhenDisabled(t *testing.T) {
+func TestRunRefreshesAfterPartialFailure(t *testing.T) {
+	st := &fakeStore{refreshErr: errors.New("refresh broke")}
+	res := run(t, fakeSource{"2026-12-08": errors.New("HTTP 500")}, st)
+	if len(st.refreshed) != 1 {
+		t.Errorf("refreshed = %v", st.refreshed)
+	}
+	if !errors.Is(res.Err, st.refreshErr) || res.Success() {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestRunSkipsRefreshWithoutWritesOrWhenDisabled(t *testing.T) {
 	st := &fakeStore{}
-	run(t, fakeSource{"2026-12-08": errors.New("HTTP 500")}, st)
+	run(t, fakeSource{"2026-12-06": errors.New("HTTP 500"), "2026-12-07": errors.New("HTTP 500"), "2026-12-08": errors.New("HTTP 500")}, st)
 	if len(st.refreshed) != 0 {
-		t.Errorf("refreshed after a failed run: %v", st.refreshed)
+		t.Errorf("refreshed with nothing written: %v", st.refreshed)
 	}
 
 	loc, _ := time.LoadLocation(window.Zone)

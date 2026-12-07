@@ -69,6 +69,10 @@ func main() {
 	})
 	logging.Setup(&cli.LoggingConfig)
 
+	if cli.RefreshFunction != "" {
+		ctx.FatalIfErrorf(store.ValidateFunctionName(cli.RefreshFunction))
+	}
+
 	loc, err := time.LoadLocation(window.Zone)
 	ctx.FatalIfErrorf(err)
 

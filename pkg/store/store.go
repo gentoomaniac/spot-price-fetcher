@@ -20,6 +20,14 @@ ON CONFLICT (area, ts_start) DO UPDATE SET ts_end = excluded.ts_end, ore_per_kwh
 // plainIdentifier is what a refresh function name may look like; anything else is refused instead of quoted.
 var plainIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// ValidateFunctionName lets the caller reject a bad refresh function name before doing any work.
+func ValidateFunctionName(name string) error {
+	if !plainIdentifier.MatchString(name) {
+		return fmt.Errorf("refresh function %q is not a plain SQL identifier", name)
+	}
+	return nil
+}
+
 type Store struct {
 	conn *pgx.Conn
 }
@@ -95,8 +103,8 @@ func (s *Store) Latest(ctx context.Context, area string) (start, end *time.Time,
 
 // Refresh calls the argument-less SQL function, e.g. one that refreshes materialized views.
 func (s *Store) Refresh(ctx context.Context, function string) error {
-	if !plainIdentifier.MatchString(function) {
-		return fmt.Errorf("refresh function %q is not a plain SQL identifier", function)
+	if err := ValidateFunctionName(function); err != nil {
+		return err
 	}
 	if _, err := s.conn.Exec(ctx, "SELECT "+pgx.Identifier{function}.Sanitize()+"()"); err != nil {
 		return fmt.Errorf("calling %s(): %w", function, err)

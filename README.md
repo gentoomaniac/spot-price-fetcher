@@ -58,10 +58,10 @@ Not shipped here; the units are set up through Puppet. A timer needs:
   ```sql
   GRANT EXECUTE ON FUNCTION electricity_refresh() TO spot_price_fetcher;
   ```
-* Refresh: after the prices are stored without errors, the run calls `SELECT electricity_refresh()`
-  (even if no row changed, so the timer also refreshes the materialized views periodically).
+* Refresh: after at least one interval was written (even if another day failed), the run calls `SELECT electricity_refresh()`
+  (an upsert that changes nothing still counts, so the timer also refreshes the materialized views periodically).
   `--refresh-function` / `SPOT_PRICE_FETCHER_REFRESH_FUNCTION` names another function (a plain SQL
-  identifier, no arguments); an empty value disables the call. If it fails, the run fails like any
+  identifier, no arguments; checked at startup); an empty value disables the call. If it fails, the run fails like any
   other error (exit 1, `success` 0), but the stored prices stay committed.
 
 ## Metrics
