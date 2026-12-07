@@ -50,9 +50,9 @@ Not shipped here; the units are set up through Puppet. A timer needs:
   ```
 
   or the same through the `SPOT_PRICE_FETCHER_*` environment variables.
-* Times: about 14:00 and 20:00 Europe/Stockholm (tomorrow's prices appear around 13:00 CET;
-  the second run retries when the first was early), `Persistent=true`, e.g.
-  `OnCalendar=*-*-* 14,20:00:00 Europe/Stockholm`.
+* Times: production runs at 11:00 and 16:00 Europe/Stockholm. Tomorrow's prices appear around
+  13:00 CET, so the 11:00 run only refreshes recent days and the 16:00 run gets tomorrow.
+  `Persistent=true`, e.g. `OnCalendar=*-*-* 11,16:00:00 Europe/Stockholm`.
 * Database privileges: `SELECT, INSERT, UPDATE` on `spot_price`.
 
 ## Metrics
