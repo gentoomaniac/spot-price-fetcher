@@ -79,6 +79,10 @@ func main() {
 		ctx.FatalIfErrorf(store.ValidateFunctionName(cli.RefreshFunction))
 	}
 
+	if cli.P1MaxDays < 1 {
+		ctx.Fatalf("--p1-max-days must be at least 1, got %d", cli.P1MaxDays)
+	}
+
 	loc, err := time.LoadLocation(window.Zone)
 	ctx.FatalIfErrorf(err)
 

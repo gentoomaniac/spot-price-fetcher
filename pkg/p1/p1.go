@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,18 +37,20 @@ func Window(now time.Time, latestProviderHour *time.Time, maxDays int) (from, to
 }
 
 // Hours converts the counter values at hour boundaries into consumption for each hour in [from, to).
-// Hours with a missing boundary or a falling counter (reset, meter swap) are left out.
+// Hours with a missing or non-finite boundary or a falling counter (reset, meter swap) are left out.
 func Hours(counter map[time.Time]float64, from, to time.Time) []Hour {
 	var hours []Hour
 	for h := from; h.Before(to); h = h.Add(time.Hour) {
 		start, okStart := counter[h]
 		end, okEnd := counter[h.Add(time.Hour)]
-		if okStart && okEnd && end >= start {
+		if okStart && okEnd && isFinite(start) && isFinite(end) && end >= start {
 			hours = append(hours, Hour{Start: h, KWh: end - start})
 		}
 	}
 	return hours
 }
+
+func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 type Client struct {
 	HTTP     *http.Client
@@ -69,12 +73,13 @@ type queryRangeResponse struct {
 // HourlyKWh returns the consumption of each complete hour in [from, to).
 func (c *Client) HourlyKWh(ctx context.Context, from, to time.Time) ([]Hour, error) {
 	query := url.Values{
+		// each step yields the last sample within Prometheus' 5-minute lookback, which is fine for hourly estimates
 		"query": {"max(" + c.Selector + ")"},
 		"start": {strconv.FormatInt(from.Unix(), 10)},
 		"end":   {strconv.FormatInt(to.Unix(), 10)},
 		"step":  {strconv.Itoa(int(time.Hour / time.Second))},
 	}
-	endpoint := c.BaseURL + "/api/v1/query_range?" + query.Encode()
+	endpoint := strings.TrimRight(c.BaseURL, "/") + "/api/v1/query_range?" + query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err

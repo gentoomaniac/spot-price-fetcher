@@ -2,6 +2,7 @@ package p1
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +56,18 @@ func TestHoursSkipsGapsAndResets(t *testing.T) {
 		if !got[i].Start.Equal(want[i].Start) || got[i].KWh != want[i].KWh {
 			t.Errorf("hour %d = %v, want %v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestHoursSkipsNonFiniteValues(t *testing.T) {
+	counter := map[time.Time]float64{
+		utc(2026, 12, 1, 0): 1,
+		utc(2026, 12, 1, 1): math.NaN(),
+		utc(2026, 12, 1, 2): 2,
+		utc(2026, 12, 1, 3): math.Inf(1),
+	}
+	if got := Hours(counter, utc(2026, 12, 1, 0), utc(2026, 12, 1, 3)); len(got) != 0 {
+		t.Errorf("got %v, want none", got)
 	}
 }
 
@@ -122,6 +135,22 @@ func TestHourlyKWh(t *testing.T) {
 	// the boundary at +2h is missing, so hours 1 and 2 are dropped
 	if len(got) != 2 || got[0].KWh != 0.75 || got[1].KWh != 1.5 || !got[1].Start.Equal(from.Add(3*time.Hour)) {
 		t.Errorf("hours = %v", got)
+	}
+}
+
+func TestHourlyKWhTrailingSlashInBaseURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), BaseURL: srv.URL + "/", Selector: "m"}
+	if _, err := c.HourlyKWh(context.Background(), utc(2026, 1, 1, 0), utc(2026, 1, 1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/v1/query_range" {
+		t.Errorf("path = %q", gotPath)
 	}
 }
 
