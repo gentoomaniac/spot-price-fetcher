@@ -10,12 +10,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/gentoomaniac/spot-price-fetcher/pkg/p1"
 	"github.com/gentoomaniac/spot-price-fetcher/pkg/prices"
 )
 
 const upsertSQL = `
 INSERT INTO spot_price (area, ts_start, ts_end, ore_per_kwh) VALUES ($1, $2, $3, $4)
 ON CONFLICT (area, ts_start) DO UPDATE SET ts_end = excluded.ts_end, ore_per_kwh = excluded.ore_per_kwh`
+
+const upsertEstimateSQL = `
+INSERT INTO consumption_estimate (source, ts, kwh) VALUES ($1, $2, $3)
+ON CONFLICT (source, ts) DO UPDATE SET kwh = excluded.kwh`
 
 // plainIdentifier is what a refresh function name may look like; anything else is refused instead of quoted.
 var plainIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -99,6 +104,50 @@ func (s *Store) Latest(ctx context.Context, area string) (start, end *time.Time,
 		return nil, nil, fmt.Errorf("reading latest stored price: %w", err)
 	}
 	return start, end, nil
+}
+
+// LatestProviderHour returns the newest hour start the grid provider exported for the source, or nil if there is none.
+func (s *Store) LatestProviderHour(ctx context.Context, source string) (*time.Time, error) {
+	var latest *time.Time
+	err := s.conn.QueryRow(ctx, `SELECT max(ts) FROM consumption WHERE source = $1`, source).Scan(&latest)
+	if err != nil {
+		return nil, fmt.Errorf("reading latest provider consumption: %w", err)
+	}
+	return latest, nil
+}
+
+// UpsertEstimate returns the number of hours written.
+func (s *Store) UpsertEstimate(ctx context.Context, source string, hours []p1.Hour) (int, error) {
+	if len(hours) == 0 {
+		return 0, nil
+	}
+	tx, err := s.conn.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	batch := &pgx.Batch{}
+	for _, h := range hours {
+		batch.Queue(upsertEstimateSQL, source, h.Start, h.KWh)
+	}
+	results := tx.SendBatch(ctx, batch)
+	written := 0
+	for range hours {
+		tag, err := results.Exec()
+		if err != nil {
+			_ = results.Close()
+			return 0, fmt.Errorf("upserting consumption estimate: %w", err)
+		}
+		written += int(tag.RowsAffected())
+	}
+	if err := results.Close(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return written, nil
 }
 
 // Refresh calls the argument-less SQL function, e.g. one that refreshes materialized views.
