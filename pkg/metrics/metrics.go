@@ -14,6 +14,7 @@ type Report struct {
 	Area             string
 	Success          bool
 	IntervalsWritten int
+	P1HoursWritten   int
 	// LatestEnd is nil when it could not be read from the database.
 	LatestEnd *time.Time
 	Now       time.Time
@@ -40,6 +41,7 @@ func (r Report) registry() *prometheus.Registry {
 	}
 	gauge(reg, "electricity_fetch_prices_success", "1 if the last run succeeded, else 0.", success)
 	gauge(reg, "electricity_fetch_prices_intervals_written", "Intervals upserted by the last run.", float64(r.IntervalsWritten))
+	gauge(reg, "electricity_fetch_p1_hours_written", "P1 meter hours upserted as consumption estimate by the last run.", float64(r.P1HoursWritten))
 	return reg
 }
 

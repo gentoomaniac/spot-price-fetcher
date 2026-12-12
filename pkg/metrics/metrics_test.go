@@ -42,7 +42,7 @@ func pushTo(t *testing.T, job string, r Report) received {
 func TestPushSuccess(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	end := time.Unix(1_800_086_400, 0)
-	got := pushTo(t, DefaultJob, Report{Area: "SE3", Success: true, IntervalsWritten: 96, LatestEnd: &end, Now: now})
+	got := pushTo(t, DefaultJob, Report{Area: "SE3", Success: true, IntervalsWritten: 96, P1HoursWritten: 7, LatestEnd: &end, Now: now})
 	if got.method != http.MethodPost {
 		t.Errorf("method = %s, want POST", got.method)
 	}
@@ -55,6 +55,7 @@ func TestPushSuccess(t *testing.T) {
 		"electricity_fetch_prices_last_success_timestamp_seconds": 1_800_000_000,
 		"electricity_fetch_prices_success":                        1,
 		"electricity_fetch_prices_intervals_written":              96,
+		"electricity_fetch_p1_hours_written":                      7,
 	}
 	if len(got.values) != len(want) {
 		t.Errorf("got %v", got.values)
