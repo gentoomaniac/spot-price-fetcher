@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gentoomaniac/spot-price-fetcher/pkg/p1"
 	"github.com/gentoomaniac/spot-price-fetcher/pkg/prices"
 	"github.com/gentoomaniac/spot-price-fetcher/pkg/window"
 )
@@ -26,6 +27,23 @@ type fakeStore struct {
 	upsertErr  error
 	refreshErr error
 	refreshed  []string
+
+	latestProviderHour *time.Time
+	providerErr        error
+	estimateErr        error
+	estimates          []p1.Hour
+}
+
+func (s *fakeStore) LatestProviderHour(context.Context, string) (*time.Time, error) {
+	return s.latestProviderHour, s.providerErr
+}
+
+func (s *fakeStore) UpsertEstimate(_ context.Context, _ string, hours []p1.Hour) (int, error) {
+	if s.estimateErr != nil {
+		return 0, s.estimateErr
+	}
+	s.estimates = append(s.estimates, hours...)
+	return len(hours), nil
 }
 
 func (s *fakeStore) Upsert(_ context.Context, _ string, ps []prices.Price) (int, error) {
@@ -151,5 +169,95 @@ func TestRunSkipsRefreshWithoutWritesOrWhenDisabled(t *testing.T) {
 	})
 	if len(st.refreshed) != 0 {
 		t.Errorf("refreshed although disabled: %v", st.refreshed)
+	}
+}
+
+type fakeP1 struct {
+	from, to time.Time
+	hours    []p1.Hour
+	err      error
+}
+
+func (f *fakeP1) HourlyKWh(_ context.Context, from, to time.Time) ([]p1.Hour, error) {
+	f.from, f.to = from, to
+	return f.hours, f.err
+}
+
+func runWithP1(src fakeSource, st *fakeStore, p *fakeP1) Result {
+	loc, _ := time.LoadLocation(window.Zone)
+	return Run(context.Background(), Config{
+		Area: "SE3", BackfillDays: 1, Loc: loc, Source: src, RefreshFunction: "refresh_it",
+		P1: p, ConsumptionSource: "default", P1MaxDays: 62,
+		Now:  time.Date(2026, 12, 7, 13, 30, 0, 0, loc),
+		Open: func(context.Context) (Store, error) { return st, nil },
+	})
+}
+
+func TestRunStoresP1HoursAfterLatestProviderHour(t *testing.T) {
+	provider := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	st := &fakeStore{latestProviderHour: &provider}
+	p := &fakeP1{hours: []p1.Hour{{Start: provider.Add(time.Hour), KWh: 0.4}, {Start: provider.Add(2 * time.Hour), KWh: 0.6}}}
+	res := runWithP1(fakeSource{}, st, p)
+	if !res.Success() || res.P1HoursWritten != 2 || len(st.estimates) != 2 {
+		t.Fatalf("res = %+v, estimates = %v", res, st.estimates)
+	}
+	// 13:30 Stockholm is 12:30 UTC, so the last complete hour ends at 12:00
+	if !p.from.Equal(provider.Add(time.Hour)) || !p.to.Equal(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)) {
+		t.Errorf("queried %v..%v", p.from, p.to)
+	}
+}
+
+func TestRunRefreshesForP1HoursOnly(t *testing.T) {
+	st := &fakeStore{}
+	p := &fakeP1{hours: []p1.Hour{{Start: time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC), KWh: 1}}}
+	res := runWithP1(fakeSource{"2026-12-06": errors.New("HTTP 500"), "2026-12-07": errors.New("HTTP 500"), "2026-12-08": errors.New("HTTP 500")}, st, p)
+	if res.Success() || res.IntervalsWritten != 0 || res.P1HoursWritten != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(st.refreshed) != 1 {
+		t.Errorf("refreshed = %v", st.refreshed)
+	}
+}
+
+func TestRunP1ErrorFailsRunButPricesAreStored(t *testing.T) {
+	p := &fakeP1{err: errors.New("prometheus down")}
+	st := &fakeStore{}
+	res := runWithP1(fakeSource{}, st, p)
+	if res.Success() || !errors.Is(res.Err, p.err) {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.IntervalsWritten == 0 || len(st.refreshed) != 1 {
+		t.Errorf("prices must be stored and refreshed: %+v, %v", res, st.refreshed)
+	}
+}
+
+func TestRunPriceErrorDoesNotStopP1(t *testing.T) {
+	p := &fakeP1{hours: []p1.Hour{{Start: time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC), KWh: 1}}}
+	res := runWithP1(fakeSource{"2026-12-07": errors.New("HTTP 500")}, &fakeStore{}, p)
+	if res.Success() || res.P1HoursWritten != 1 {
+		t.Errorf("res = %+v", res)
+	}
+}
+
+func TestRunP1DatabaseErrorsFailRunButNotPrices(t *testing.T) {
+	for name, st := range map[string]*fakeStore{
+		"provider read":  {providerErr: errors.New("read failed")},
+		"estimate write": {estimateErr: errors.New("write failed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := runWithP1(fakeSource{}, st, &fakeP1{hours: []p1.Hour{{Start: time.Now(), KWh: 1}}})
+			if res.Success() || res.IntervalsWritten == 0 || res.P1HoursWritten != 0 {
+				t.Errorf("res = %+v", res)
+			}
+		})
+	}
+}
+
+func TestRunSkipsP1WhenNothingIsMissing(t *testing.T) {
+	provider := time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC)
+	p := &fakeP1{err: errors.New("must not be queried")}
+	res := runWithP1(fakeSource{}, &fakeStore{latestProviderHour: &provider}, p)
+	if !res.Success() || res.P1HoursWritten != 0 {
+		t.Errorf("res = %+v", res)
 	}
 }
